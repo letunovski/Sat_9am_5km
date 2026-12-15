@@ -115,6 +115,10 @@ input[type="date"] {
 }
 
 @media (max-width: 991.98px) {
+  body.index:has(#sidebar.s95-arctic-sidebar) #titlebar_right .action_items {
+    padding-inline-end: 2rem;
+  }
+
   #header #tabs:not(.tabs_open) {
     visibility: hidden;
   }
@@ -199,6 +203,22 @@ body.index #sidebar.s95-arctic-sidebar {
   }
 }
 
+// The date picker is attached to the document, outside the fixed filter panel.
+body.index #ui-datepicker-div {
+  z-index: 6 !important;
+}
+
+body.admin_activities:is(.new, .edit) #ui-datepicker-div .ui-datepicker-calendar a {
+  display: grid;
+  min-width: 1.75rem;
+  min-height: 1.75rem;
+  place-items: center;
+}
+
+#filters_sidebar_section .select2-container {
+  max-width: 100%;
+}
+
 // Arctic's table selection cells must participate in the table layout.
 body.index table.index_table .resource_selection_toggle_cell,
 body.index table.index_table .resource_selection_cell {
@@ -217,15 +237,6 @@ body.index table.index_table .resource_selection_cell {
 
 body.admin_activities.show #main_content > .panel > .panel_contents {
   overflow-x: auto;
-}
-
-body.admin_activities.show #title_bar #titlebar_right .activity-delete a {
-  @include tertiary-button(#555);
-  text-decoration: underline;
-
-  &:focus-visible {
-    outline: 2px solid currentColor;
-  }
 }
 
 @media (min-width: $lg-width) {
@@ -258,11 +269,6 @@ body.admin_activities.show #title_bar #titlebar_right .activity-delete a {
     .activity-publish {
       border-inline-start: 1px solid $border-color;
       padding-inline-start: 0.75rem;
-    }
-
-    .activity-delete {
-      flex-basis: 100%;
-      text-align: end;
     }
   }
 }
@@ -435,6 +441,10 @@ body.admin_athletes.show #main_content {
   > .panel + .panel {
     margin-top: 1rem;
   }
+}
+
+body.admin_utilities #main_content .panel_contents:has(table) {
+  overflow-x: auto;
 }
 
 // Plain Rails forms in Utilities do not have Formtastic's action wrapper.
