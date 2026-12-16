@@ -148,7 +148,9 @@ jobs:
           end
           
           require '/tmp/s95-preview-gate.rb'
+          require 'rack/deflater'
           use Preview512Gate
+          use Rack::Deflater
           use QaActionsSink
           run Rails.application
           Rails.application.load_server
@@ -352,22 +354,19 @@ jobs:
           fi
           ssh -T -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/tmp/qa-lhr-hostkeys -o ConnectTimeout=10 -o BatchMode=yes -o IdentityAgent=none -o PubkeyAuthentication=no -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -R80:127.0.0.1:3290 nokey@localhost.run -- --output json > /tmp/s95-lhr.log 2>&1 &
           tunnel=$!
-          sleep 3
-          head -30 /tmp/s95-lhr.log
-          for i in {1..45}; do
-            while IFS= read -r host; do
-              [[ -n "$host" ]] || continue
+          for i in {1..35}; do
+            host="$(jq -Rrs 'split("\n") | map(try fromjson catch null) | map(select(.type? == "run.localhost.tunnel.registered") | .data.address) | last // empty' /tmp/s95-lhr.log)"
+            if [[ "$host" =~ ^[a-z0-9-]+[.]app[.]lhr[.]life$ ]]; then
               url="https://$host"
-              if curl -fsS -m 5 "$url/" 2>/dev/null | grep -q '<title>Тестовая админка S95</title>'; then
-                test "$(curl -sS -m 5 -o /dev/null -w '%{http_code}' "$url/admin/athletes")" = 404
+              if curl -fsS -m 18 "$url/" 2>/dev/null | grep -q '<title>Тестовая админка S95</title>'; then
+                test "$(curl -sS -m 18 -o /dev/null -w '%{http_code}' "$url/admin/athletes")" = 404
                 echo "S95_PREVIEW_READY=$url"
                 sleep 1200
                 exit 0
               fi
-            done < <(grep -Eo '[a-z0-9-]+[.](lhr[.](life|rocks|domains)|localhost[.]run)' /tmp/s95-lhr.log | grep -v -E '^(app|www|admin|docs|help|api)[.]' | sort -u || true)
+            fi
             kill -0 "$tunnel" || break
             sleep 1
           done
-          tail -20 /tmp/s95-lhr.log
-          echo 'The tunnel could not reach the protected preview.'
+          echo 'The allocated host did not pass the preview privacy and availability checks.'
           exit 1
