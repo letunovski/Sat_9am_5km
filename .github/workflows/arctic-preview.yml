@@ -1,0 +1,363 @@
+name: Temporary Arctic Admin QA preview
+'on':
+  push:
+    branches: [qa/arctic-admin-512-preview]
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17.2-alpine
+        ports:
+          - 5432:5432
+        env:
+          POSTGRES_DB: s95_preview_512
+          POSTGRES_USER: rails
+          POSTGRES_PASSWORD: local_preview_db_only
+        options: >-
+          --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      RAILS_ENV: test
+      DATABASE_URL: postgresql://rails:local_preview_db_only@127.0.0.1:5432/s95_preview_512
+      ARCTIC_E2E: '1'
+      APP_HOST: 127.0.0.1:3290
+      ADMIN_EMAIL: arctic-admin@example.invalid
+      INFO_EMAIL: arctic-info@example.invalid
+      BOT_TOKEN: local-test-only
+      ARCTIC_ACTION_JOURNAL: /tmp/s95-preview-actions.json
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libvips-tools
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: 3.4.13
+          bundler-cache: true
+      - name: Load only synthetic QA data
+        run: |
+          cat > /tmp/s95-preview-gate.rb <<'END_OF_RUBY'
+          require 'digest'
+          require 'securerandom'
+          require 'rack/request'
+          require 'rack/utils'
+          
+          class Preview512Gate
+            PATHS = %r{\A/(?:admin(?:/|\z)|assets/|auth_links/[a-f0-9]{32}\z|favicon\.ico\z)}
+            HEADERS = {'cache-control' => 'no-store', 'referrer-policy' => 'same-origin',
+                       'x-robots-tag' => 'noindex, nofollow', 'x-content-type-options' => 'nosniff'}.freeze
+            def initialize(app)
+              @app = app
+              @secret = SecureRandom.hex(32).freeze
+              @password_hash = '268360d1d2c7788fb6b83dd368ad3e37a95149ee3d0ee376809916781bd0c62c'.freeze
+            end
+            def call(env)
+              req = Rack::Request.new(env)
+              if req.path_info == '/preview-entrance' && req.post?
+                return [413, HEADERS, []] if req.content_length.to_i > 512 || req.content_length.to_i.zero?
+                candidate = req.POST['password'].to_s
+                if ActiveSupport::SecurityUtils.secure_compare(Digest::SHA256.hexdigest(candidate), @password_hash)
+                  user = User.find_by!(email: 'arctic-admin@example.invalid')
+                  raise 'Invalid test account' unless user.admin?
+                  Users::AuthToken.new(user).generate!
+                  attrs = {value: @secret, path: '/', secure: true, httponly: true, same_site: :strict, max_age: 1800}
+                  headers = HEADERS.merge('location' => "/auth_links/#{user.auth_token}")
+                  Rack::Utils.set_cookie_header!(headers, 's95_preview_512', attrs)
+                  return [303, headers, []]
+                end
+                return [403, HEADERS, ['Access denied']]
+              end
+              unless ActiveSupport::SecurityUtils.secure_compare(req.cookies['s95_preview_512'].to_s, @secret)
+                return [200, HEADERS.merge('content-type' => 'text/html; charset=utf-8'), [<<~HTML]] if req.get? && req.path_info == '/'
+                  <!doctype html><html lang="ru"><meta charset="utf-8"><title>Тестовая админка S95</title>
+                  <meta name="viewport" content="width=device-width, initial-scale=1">
+                  <h1>Тестовая админка S95</h1>
+                  <form action="/preview-entrance" method="post">
+                    <label for="key">Пароль стенда</label>
+                    <input id="key" name="password" type="password" required autocomplete="off">
+                    <button type="submit">Войти в стенд</button>
+                  </form></html>
+                HTML
+                return [404, HEADERS, []]
+              end
+              return [302, HEADERS.merge('location' => '/admin/athletes'), []] if req.get? && req.path_info == '/'
+              return [404, HEADERS, []] unless PATHS.match?(req.path_info)
+              return [413, HEADERS, []] if req.content_length.to_i > 6 * 1024 * 1024
+              return [403, HEADERS, []] if req.path_info.start_with?('/admin/newsletters') && !req.get?
+              status, headers, body = @app.call(env)
+              [status, headers.merge(HEADERS), body]
+            end
+          end
+          END_OF_RUBY
+          cat > /tmp/s95-preview.ru <<'END_OF_RUBY'
+          require File.expand_path('config/environment', Dir.pwd)
+          require 'json'
+          abort 'QA server must be local and run in test' unless Rails.env.test? &&
+            ENV['BOT_TOKEN'] == 'local-test-only' &&
+            ActiveRecord::Base.connection_db_config.configuration_hash[:port].to_i == 5432
+          ActiveJob::Base.queue_adapter = :test
+          ENV["ADMIN_EMAIL"] = "arctic-admin@example.invalid"
+          # QA only: emulate the production .ru domain on loopback.
+          ApplicationController.prepend(Module.new do
+            private
+          
+            def top_level_domain = :ru
+          end)
+          # Process only uploaded-file jobs against isolated fixture records, never other jobs.
+          ActiveJob::Base.queue_adapter.filter = [TimerProcessingJob, ScannerProcessingJob]
+          ActiveJob::Base.queue_adapter.perform_enqueued_jobs = true
+          Athletes::FindNameService.define_singleton_method(:call) do |*|
+            raise 'Unexpected external name lookup in QA'
+          end
+          ActionMailer::Base.delivery_method = :test
+          UserNotificationMailer.default from: 'qa-sender@example.invalid'
+          UserNotificationMailer.delivery_method = :test
+          UserNotificationMailer.perform_deliveries = true
+          UserNotificationMailer.raise_delivery_errors = true
+          ActiveSupport::Notifications.subscribe("deliver.action_mailer") do |*args|
+            payload = args.last
+            warn "QA-MAIL #{payload.slice(:mailer, :to, :perform_deliveries, :exception).inspect}"
+          end
+          qa_errors = Module.new do
+            def error(err, ...)
+              warn "QA-SERVICE-ERROR: #{err.class}: #{err.message}" if err.is_a?(Exception)
+              super
+            end
+          end
+          Rollbar.singleton_class.prepend(qa_errors)
+          Telegram::Bot.define_singleton_method(:call) { |*| raise 'External Telegram call blocked on QA server' }
+          
+          class QaActionsSink
+            def initialize(app) = @app = app
+          
+            def call(env)
+              status, headers, response = @app.call(env)
+              if env['REQUEST_METHOD'] != 'GET'
+                jobs = ActiveJob::Base.queue_adapter.enqueued_jobs.map do |job|
+                  { name: job[:job].name, args: job[:args], at: job[:at] }
+                end
+                mails = ActionMailer::Base.deliveries.flat_map(&:to)
+                File.write(ENV.fetch('ARCTIC_ACTION_JOURNAL'), JSON.generate(jobs: jobs, mail: mails, performed: ActiveJob::Base.queue_adapter.performed_jobs.size))
+          ENV["ADMIN_EMAIL"] = "arctic-admin@example.invalid"
+              end
+              [status, headers, response]
+            end
+          end
+          
+          require '/tmp/s95-preview-gate.rb'
+          use Preview512Gate
+          use QaActionsSink
+          run Rails.application
+          Rails.application.load_server
+          END_OF_RUBY
+          cat > /tmp/s95-preview-seed.rb <<'END_OF_RUBY'
+          # Synthetic data only. Run from test/development against a dedicated loopback DB.
+          require 'json'
+          require 'csv'
+          require 'stringio'
+          db = ActiveRecord::Base.connection_db_config.configuration_hash
+          abort 'Not the isolated Arctic fixture database' unless ENV['ARCTIC_E2E'] == '1' &&
+            %w[test development].include?(Rails.env) &&
+            %w[localhost 127.0.0.1 ::1].include?(db[:host]) &&
+            db[:port].to_i == 5432
+          host = ENV.fetch('APP_HOST', 'localhost').split(':').first
+          country = Country.find_or_create_by!(code: 'ru')
+          Country.find_or_create_by!(code: 'ru')
+          common_event = {
+            country: country, timezone: 'Europe/Moscow', active: true, town: 'Москва',
+            place: 'Тестовый парк', place_description: 'Данные локальной проверки',
+            description: 'Синтетическая локация для проверки темы',
+          }
+          make_event = ->(code, name) do
+            Event.find_or_initialize_by(code_name: code).tap do |event|
+              event.update!(**common_event, name: name)
+            end
+          end
+          event = make_event.call('arctic_test_park', 'Арктик Тест Парк')
+          other_event = make_event.call('arctic_other_park', 'Арктик Другая Площадка')
+          make_user = ->(email, first, last, role) do
+            User.find_or_initialize_by(email: email).tap do |user|
+              user.skip_confirmation_notification!
+              user.skip_reconfirmation!
+              user.update!(country: country, first_name: first, last_name: last, role: role, confirmed_at: Time.current)
+              user.create_athlete!(name: "#{first} #{last}", gender: :male) unless user.athlete
+              user.update!(auth_token: SecureRandom.hex(16), auth_token_expires_at: 2.hours.from_now)
+            end
+          end
+          admin = make_user.call('arctic-admin@example.invalid', 'Арктик', 'Администратор', :admin)
+          mobile_admin = make_user.call('arctic-mobile@example.invalid', 'Арктик', 'Мобильный', :admin)
+          coordinator = make_user.call('arctic-coordinator@example.invalid', 'Арктик', 'Координатор', nil)
+          outsider = make_user.call('arctic-outsider@example.invalid', 'Арктик', 'Участник', nil)
+          role_target = make_user.call('arctic-role@example.invalid', 'Арктик', 'Тестроль', nil)
+          activity_manager = make_user.call('arctic-activity@example.invalid', 'Арктик', 'ТолькоЗабег', nil)
+          activity_manager.permissions.find_or_create_by!(event: event, subject_class: 'Activity', action: 'manage')
+          %w[Activity Result Volunteer].each do |subject_class|
+            coordinator.permissions.find_or_create_by!(event: event, subject_class: subject_class, action: 'manage')
+          end
+          main = event.activities.find_or_create_by!(date: Date.current.next_occurring(:saturday)) { |row| row.published = false }
+          main.update!(token: nil, published: false, description: '<p>Черновик протокола</p>')
+          upload = event.activities.find_or_create_by!(date: Date.current.next_occurring(:saturday) + 1.week) { |row| row.published = false }
+          upload.update!(token: nil, published: false, description: 'Черновик для импорта')
+          mobile_upload = event.activities.find_or_create_by!(date: Date.current.next_occurring(:saturday) + 2.weeks) { |row| row.published = false }
+          mobile_upload.update!(token: nil, published: false, description: 'Форма загрузки протокола')
+          other = other_event.activities.find_or_create_by!(date: Date.current.next_occurring(:saturday)) { |row| row.published = false }
+          upload.results.delete_all
+          names = %w[Орлов Фомин Котов Белова Соколов]
+          athletes = names.each_with_index.map do |last, index|
+            Athlete.find_or_initialize_by(parkrun_code: 951100 + index).tap do |athlete|
+              athlete.update!(name: "Участник #{last}", gender: index == 3 ? 'female' : 'male', event: event)
+            end
+          end
+          CSV.read(Rails.root.join('spec/fixtures/files/parkrun_scanner_results.csv')).drop(1).each do |row|
+            code = row.first
+            next unless code&.match?(/\AA\d+\z/)
+          
+            digits = code.delete_prefix('A').to_i
+            decoded = Athlete::PersonalCode.new(digits).to_params
+            next if Athlete.exists?(**decoded)
+          
+            Athlete.create!(**decoded, name: "Тестовый скан #{digits}", gender: 'male', event: event)
+          end
+          main.results.update_all(athlete_id: nil)
+          athletes.each_with_index do |athlete, index|
+            row = main.results.find_or_initialize_by(position: index + 1)
+            row.update!(athlete: athlete, total_time: 1080 + index * 64)
+          end
+          volunteer = main.volunteers.find_or_create_by!(athlete: athletes.last, role: :marshal) { |entry| entry.comment = 'Тестовая роль' }
+          club = Club.find_or_initialize_by(slug: 'arctic-smoke-club')
+          club.update!(country: country, name: 'Синтетический клуб Арктик', description: '<p>Черновик клуба</p>')
+          newsletter = Newsletter.find_or_create_by!(body: 'Локальная рассылка, блок отправки не используется')
+          png_data = Vips::Image.black(240, 240).new_from_image([42, 41, 81]).write_to_buffer('.png')
+          attach_png = ->(attachment, name) do
+            attachment.attach(io: StringIO.new(png_data), filename: name, content_type: 'image/png')
+          end
+          badge = Badge.funrun_kind.where(received_date: Date.new(2024, 12, 21)).first_or_initialize
+          badge.name_translations = { ru: 'Арктик синтетическая награда', en: 'Arctic synthetic badge', sr: 'Arctic test badge' }
+          badge.conditions_translations = { ru: 'Проверка редактора наград', en: 'Editor check', sr: 'Arctic editor' }
+          attach_png.call(badge.image, 'arctic-demo-badge.png') unless badge.image.attached?
+          badge.save!
+          team_member = TeamMember.find_or_initialize_by(athlete: athletes.first)
+          team_member.assign_attributes(country: country, rank: 1, role_translations: { ru: 'Тестовая роль команды', en: 'Demo team role', sr: 'Demo team role' })
+          attach_png.call(team_member.photo, 'arctic-demo-team.png') unless team_member.photo.attached?
+          team_member.save!
+          contact = Contact.find_or_initialize_by(event: event, contact_type: :parking)
+          contact.update!(link: 'https://parking.example.invalid/fixture')
+          position = VolunteeringPosition.find_or_initialize_by(event: event, role: :scanner)
+          position.update!(rank: 1, number: 2)
+          trophy = Trophy.find_or_create_by!(badge: badge, athlete: athletes.first) { |row| row.date = Date.current - 7 }
+          permission = coordinator.permissions.find_by!(action: 'manage', subject_class: 'Activity')
+          mobile_coordinator = make_user.call('arctic-mobile-coord@example.invalid', 'Арктик', 'КоординаторМ', nil)
+          %w[Activity Result Volunteer].each do |subject_class|
+            mobile_coordinator.permissions.find_or_create_by!(event: event, subject_class: subject_class, action: 'manage')
+          end
+          published = event.activities.find_or_create_by!(date: Date.current - 7) { |row| row.published = true }
+          published.update!(published: true, description: 'Синтетический опубликованный забег')
+          published.results.find_or_initialize_by(position: 1).update!(athlete: athletes.first, total_time: 1440)
+          auto = event.activities.find_or_create_by!(date: Date.current) { |row| row.token = SecureRandom.hex(16) }
+          auto.update!(published: false, token: auto.token || SecureRandom.hex(16), description: 'Синтетический автоматический забег')
+          routes = Rails.application.routes.routes.filter_map do |route|
+            next unless route.verb == 'GET' && route.defaults[:controller].to_s.start_with?('admin/')
+            { name: route.name, path: route.path.spec.to_s, action: route.defaults[:action], controller: route.defaults[:controller] }
+          end
+          test_cases = %w[swap time athlete reset delete shift_delete batch empty publish draft gender code create]
+          checks = test_cases.each_with_index.to_h do |kind, index|
+            a = event.activities.create!(date: Date.current - (30 + index).days, description: "Synthetic action #{kind}", published: false)
+            unless %w[empty draft].include?(kind)
+              athletes.each_with_index { |athlete, j| a.results.create!(athlete: athlete, position: j + 1, total_time: 1080 + j * 64) }
+            end
+            [kind, a.id]
+          end
+          unknown = Athlete.create!(name: 'Синтетический пол', event: event, parkrun_code: 951210)
+          Activity.find(checks['gender']).results.find_by!(position: 1).update!(athlete: unknown)
+          to_link = Athlete.create!(name: 'Свободный ID Е2Е', gender: 'male', event: event, parkrun_code: 951211)
+          duplicates = ['j1','j2'].each_with_index.map do |_, index|
+            Athlete.create!(name: 'Синтетический Дубль', gender: 'male', event: event, parkrun_code: (951220 if index.zero?)).id
+          end
+          recent_badge = Badge.funrun_kind.new(received_date: published.date)
+          recent_badge.name_translations = { ru: 'Е2Е без выполнения', en: 'Queue only', sr: 'Queue only' }
+          recent_badge.conditions_translations = { ru: 'Синтетическая награда', en: 'Fixture', sr: 'Fixture' }
+          attach_png.call(recent_badge.image, 'qa-recent-badge.png')
+          recent_badge.save!
+          puts({
+            checks: checks,
+            link_code: to_link.parkrun_code,
+            duplicates: duplicates,
+            gender_athlete_id: unknown.id,
+            latest_badge_id: recent_badge.id,
+            admin_id: admin.id,
+          
+            mobile_coordinator_atlas_link: "/auth_links/#{mobile_coordinator.auth_token}",
+            trophy_id: trophy.id,
+            permission_id: permission.id,
+            published_id: published.id,
+            auto_id: auto.id,
+            admin_routes: routes,
+          
+            admin_link: "/auth_links/#{admin.auth_token}",
+            mobile_admin_link: "/auth_links/#{mobile_admin.auth_token}",
+            coordinator_link: "/auth_links/#{coordinator.auth_token}",
+            outsider_link: "/auth_links/#{outsider.auth_token}",
+            main_id: main.id,
+            upload_id: upload.id,
+            upload_date: upload.date.strftime('%d/%m/%Y'),
+            mobile_upload_id: mobile_upload.id,
+            other_id: other.id,
+            event_id: event.id,
+            athlete_id: athletes.first.id,
+            result_id: main.results.find_by!(position: 1).id,
+            participant: athletes.first.name,
+            activity_manager_link: "/auth_links/#{activity_manager.auth_token}",
+            role_target_id: role_target.id,
+            role_target_link: "/auth_links/#{role_target.auth_token}",
+            coordinator_id: coordinator.id,
+            club_id: club.id,
+            newsletter_id: newsletter.id,
+            badge_id: badge.id,
+            team_member_id: team_member.id,
+            contact_id: contact.id,
+            volunteering_position_id: position.id,
+            volunteer_id: volunteer.id,
+            activity_name: event.name,
+            other_name: other_event.name,
+          }.to_json)
+          END_OF_RUBY
+          cp config/additional_events.yml.example config/additional_events.yml
+          touch public/app-release.apk
+          bin/rails db:schema:load
+          bin/rails tailwindcss:build
+          bin/rails runner /tmp/s95-preview-seed.rb >/tmp/preview-fixtures.json
+      - name: Open an expiring password-protected test preview
+        run: |
+          set -euo pipefail
+          umask 077
+          bundle exec ruby bin/rails server -b 127.0.0.1 -p 3290 -c /tmp/s95-preview.ru >/tmp/s95-preview-rails.log 2>&1 &
+          rails=$!
+          trap 'kill "$rails" ${tunnel:-} 2>/dev/null || true' EXIT
+          for i in {1..120}; do
+            curl -fsS http://127.0.0.1:3290/ 2>/dev/null | grep -q '<title>Тестовая админка S95</title>' && break
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:3290/ | grep -q '<title>Тестовая админка S95</title>'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3290/admin/athletes)" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' --data 'password=invalid' http://127.0.0.1:3290/preview-entrance)" = 403
+          curl -fsSL --retry 2 -o /tmp/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod 700 /tmp/cloudflared
+          /tmp/cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:3290 >/tmp/s95-preview-tunnel.log 2>&1 &
+          tunnel=$!
+          for i in {1..80}; do
+            url="$(grep -Em1 -o 'https://[a-z0-9-]+[.]trycloudflare[.]com' /tmp/s95-preview-tunnel.log || true)"
+            if [[ -n "$url" ]] && curl -fsS -m 5 "$url/" 2>/dev/null | grep -q '<title>Тестовая админка S95</title>'; then
+              test "$(curl -sS -m 5 -o /dev/null -w '%{http_code}' "$url/admin/athletes")" = 404
+              echo "S95_PREVIEW_READY=$url"
+              echo "S95 QA preview (password required; temporary): $url" >> "$GITHUB_STEP_SUMMARY"
+              sleep 1200
+              exit 0
+            fi
+            kill -0 "$tunnel" || break
+            sleep 1
+          done
+          echo 'The tunnel could not reach the protected preview.'
+          exit 1
