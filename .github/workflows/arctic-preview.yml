@@ -352,10 +352,11 @@ jobs:
           fi
           ssh -T -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/tmp/qa-lhr-hostkeys -o ConnectTimeout=10 -o BatchMode=yes -o IdentityAgent=none -o PubkeyAuthentication=no -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -R80:127.0.0.1:3290 nokey@localhost.run -- --output json > /tmp/s95-lhr.log 2>&1 &
           tunnel=$!
-          for i in {1..35}; do
-            host="$(grep -Eo '[a-z0-9-]+[.](lhr[.](life|rocks)|localhost[.]run)' /tmp/s95-lhr.log | grep -v -E '^(www|admin|docs|help|api)[.]' | head -1 || true)"
-            if [[ -n "$host" ]]; then
-              echo "S95_TUNNEL_ALLOCATED=https://$host"
+          sleep 3
+          head -30 /tmp/s95-lhr.log
+          for i in {1..45}; do
+            while IFS= read -r host; do
+              [[ -n "$host" ]] || continue
               url="https://$host"
               if curl -fsS -m 5 "$url/" 2>/dev/null | grep -q '<title>Тестовая админка S95</title>'; then
                 test "$(curl -sS -m 5 -o /dev/null -w '%{http_code}' "$url/admin/athletes")" = 404
@@ -363,9 +364,9 @@ jobs:
                 sleep 1200
                 exit 0
               fi
-            fi
+            done < <(grep -Eo '[a-z0-9-]+[.](lhr[.](life|rocks|domains)|localhost[.]run)' /tmp/s95-lhr.log | grep -v -E '^(app|www|admin|docs|help|api)[.]' | sort -u || true)
             kill -0 "$tunnel" || break
-            sleep 2
+            sleep 1
           done
           tail -20 /tmp/s95-lhr.log
           echo 'The tunnel could not reach the protected preview.'
