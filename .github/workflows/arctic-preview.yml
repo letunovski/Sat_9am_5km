@@ -32,6 +32,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Install preview image runtime
+        run: |
+          python3 -m pip install --disable-pip-version-check --quiet --target "$RUNNER_TEMP/s95-vips" pyvips-binary==8.18.8
+          libs="$RUNNER_TEMP/s95-vips/pyvips_binary.libs"
+          library="$(find "$libs" -maxdepth 1 -name 'libvips-*.so.42' -print -quit)"
+          test -n "$library"
+          ln -s "$library" "$libs/libvips.so.42"
+          printf 'LD_LIBRARY_PATH=%s\n' "$libs" >> "$GITHUB_ENV"
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: 3.4.13
