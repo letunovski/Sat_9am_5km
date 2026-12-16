@@ -62,6 +62,8 @@ jobs:
             get '/__qa_login', to: 'preview512_login#show'
           end
 
+          Rails.application.reload_routes!
+
           class Preview512Gate
             PATHS = %r{\A/(?:admin(?:/|\z)|assets/|auth_links/[a-f0-9]{32}\z|favicon\.ico\z)}
             HEADERS = {'cache-control' => 'no-store', 'referrer-policy' => 'same-origin',
