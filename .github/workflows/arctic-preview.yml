@@ -343,13 +343,19 @@ jobs:
           curl -fsS http://127.0.0.1:3290/ | grep -q '<title>Тестовая админка S95</title>'
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3290/admin/athletes)" = 404
           test "$(curl -s -o /dev/null -w '%{http_code}' --data 'password=invalid' http://127.0.0.1:3290/preview-entrance)" = 403
-          ssh-keyscan -T 8 -p 443 -t rsa free.pinggy.io > /tmp/qa-pinggy-hostkeys 2>/dev/null
-          test "$(ssh-keygen -lf /tmp/qa-pinggy-hostkeys | awk '{print $2}' | sort -u)" = 'SHA256:nFd5rfJMGuZXvfeRzJ/BtT3TfksAxTWMajcrHRcI7AM'
-          ssh -T -p 443 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/tmp/qa-pinggy-hostkeys -o ConnectTimeout=10 -o BatchMode=yes -o IdentityAgent=none -o PubkeyAuthentication=no -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -R0:127.0.0.1:3290 free.pinggy.io > /tmp/s95-pinggy.log 2>&1 &
+          echo 'Protected application is responding locally.'
+          if ! ssh-keyscan -T 8 -t ed25519 localhost.run > /tmp/qa-lhr-hostkeys 2>/dev/null; then
+            echo 'Could not reach localhost.run SSH'; exit 1
+          fi
+          if [[ "$(ssh-keygen -lf /tmp/qa-lhr-hostkeys | awk '{print $2}' | sort -u)" != 'SHA256:pG6qrBxubYfWa1Zadu/V0NUgjEDiBds/7e2xzte/QNM' ]]; then
+            echo 'Host key did not match the provider documentation'; exit 1
+          fi
+          ssh -T -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/tmp/qa-lhr-hostkeys -o ConnectTimeout=10 -o BatchMode=yes -o IdentityAgent=none -o PubkeyAuthentication=no -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -R80:127.0.0.1:3290 nokey@localhost.run > /tmp/s95-lhr.log 2>&1 &
           tunnel=$!
-          for i in {1..55}; do
-            url="$(grep -Eo 'https://[a-z0-9.-]+[.]pinggy[.](online|link|io)' /tmp/s95-pinggy.log | grep -v -E 'https://(www|dashboard|docs)[.]' | head -1 || true)"
-            if [[ -n "$url" ]] && [[ "$(curl -sS -m 5 -o /tmp/preview-root.html -w '%{http_code}' "$url/" 2>/dev/null)" = 200 ]] && { grep -q '<title>Тестовая админка S95</title>' /tmp/preview-root.html || grep -qi 'pinggy' /tmp/preview-root.html; }; then
+          for i in {1..35}; do
+            url="$(grep -Eo 'https://[a-z0-9-]+[.](lhr[.](life|rocks)|localhost[.]run)' /tmp/s95-lhr.log | grep -v -E 'https://(www|admin)[.]' | head -1 || true)"
+            if [[ -n "$url" ]] && curl -fsS -m 5 "$url/" 2>/dev/null | grep -q '<title>Тестовая админка S95</title>'; then
+              test "$(curl -sS -m 5 -o /dev/null -w '%{http_code}' "$url/admin/athletes")" = 404
               echo "S95_PREVIEW_READY=$url"
               sleep 1200
               exit 0
@@ -357,6 +363,6 @@ jobs:
             kill -0 "$tunnel" || break
             sleep 1
           done
-          grep -Ei 'connection refused|timed out|forwarding failed|permission denied|could not resolve|denied' /tmp/s95-pinggy.log | head -4 || true
+          grep -Ei 'connection refused|timed out|forwarding failed|permission denied|could not resolve|denied' /tmp/s95-lhr.log | head -4 || true
           echo 'The tunnel could not reach the protected preview.'
           exit 1
