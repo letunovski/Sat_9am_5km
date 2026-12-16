@@ -49,6 +49,19 @@ jobs:
           require 'rack/request'
           require 'rack/utils'
           
+          class Preview512LoginController < ApplicationController
+            def show
+              return head :not_found unless request.env['s95.preview_login'] == true
+              user = User.find_by!(email: 'arctic-admin@example.invalid')
+              return head :forbidden unless user.admin?
+              sign_in(:user, user)
+              redirect_to '/admin/athletes', status: :see_other
+            end
+          end
+          Rails.application.routes.prepend do
+            get '/__qa_login', to: 'preview512_login#show'
+          end
+
           class Preview512Gate
             PATHS = %r{\A/(?:admin(?:/|\z)|assets/|auth_links/[a-f0-9]{32}\z|favicon\.ico\z)}
             HEADERS = {'cache-control' => 'no-store', 'referrer-policy' => 'same-origin',
@@ -56,10 +69,29 @@ jobs:
             def initialize(app)
               @app = app
               @secret = SecureRandom.hex(32).freeze
+              @launch_lock = Mutex.new
+              @launch_used = false
               @password_hash = '268360d1d2c7788fb6b83dd368ad3e37a95149ee3d0ee376809916781bd0c62c'.freeze
             end
             def call(env)
               req = Rack::Request.new(env)
+              launch = %r{\A/__qa_start/([a-f0-9]{64})\z}.match(req.path_info)
+              if req.get? && launch
+                valid = ActiveSupport::SecurityUtils.secure_compare(Digest::SHA256.hexdigest(launch[1]), @password_hash)
+                usable = valid && @launch_lock.synchronize do
+                  next false if @launch_used
+                  @launch_used = true
+                end
+                return [404, HEADERS, []] unless usable
+                env['s95.preview_login'] = true
+                env['PATH_INFO'] = '/__qa_login'
+                env['REQUEST_URI'] = '/__qa_login'
+                status, response_headers, body = @app.call(env)
+                headers = response_headers.merge(HEADERS).merge('referrer-policy' => 'no-referrer')
+                attrs = {value: @secret, path: '/', secure: true, httponly: true, same_site: :lax, max_age: 1800}
+                Rack::Utils.set_cookie_header!(headers, 's95_preview_512', attrs)
+                return [status, headers, body]
+              end
               if req.path_info == '/preview-entrance' && req.post?
                 return [413, HEADERS, []] if req.content_length.to_i > 512 || req.content_length.to_i.zero?
                 candidate = req.POST['password'].to_s
