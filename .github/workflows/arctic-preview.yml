@@ -1,3 +1,4 @@
+<stdin>:5: SyntaxWarning: invalid escape sequence '\*'
 name: Temporary Arctic Admin QA preview
 'on':
   push:
@@ -274,6 +275,10 @@ jobs:
           touch public/app-release.apk
           bin/rails db:schema:load
           bin/rails tailwindcss:build
+          aa_page="$(bundle show activeadmin)/lib/active_admin/views/pages/base.rb"
+          grep -q 'javascript_include_tag(path, \*\*options)' "$aa_page"
+          sed -i 's/javascript_include_tag(path, \*\*options)/javascript_include_tag(path, **options.merge(defer: true))/' "$aa_page"
+          bin/rails assets:precompile
           bin/rails runner /tmp/s95-preview-seed.rb >/tmp/preview-fixtures.json
       - name: Open an expiring password-protected test preview
         run: |
