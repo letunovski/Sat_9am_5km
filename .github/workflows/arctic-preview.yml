@@ -32,11 +32,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install Ubuntu image libraries
-        run: |
-          apt_options=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=2)
-          sudo apt-get "${apt_options[@]}" update -qq
-          sudo apt-get "${apt_options[@]}" install -y -qq libvips-tools
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: 3.4.13
@@ -270,99 +265,10 @@ jobs:
           club = Club.find_or_initialize_by(slug: 'arctic-smoke-club')
           club.update!(country: country, name: 'Синтетический клуб Арктик', description: '<p>Черновик клуба</p>')
           newsletter = Newsletter.find_or_create_by!(body: 'Локальная рассылка, блок отправки не используется')
-          png_data = Vips::Image.black(240, 240).new_from_image([42, 41, 81]).write_to_buffer('.png')
-          attach_png = ->(attachment, name) do
-            attachment.attach(io: StringIO.new(png_data), filename: name, content_type: 'image/png')
-          end
-          badge = Badge.funrun_kind.where(received_date: Date.new(2024, 12, 21)).first_or_initialize
-          badge.name_translations = { ru: 'Арктик синтетическая награда', en: 'Arctic synthetic badge', sr: 'Arctic test badge' }
-          badge.conditions_translations = { ru: 'Проверка редактора наград', en: 'Editor check', sr: 'Arctic editor' }
-          attach_png.call(badge.image, 'arctic-demo-badge.png') unless badge.image.attached?
-          badge.save!
-          team_member = TeamMember.find_or_initialize_by(athlete: athletes.first)
-          team_member.assign_attributes(country: country, rank: 1, role_translations: { ru: 'Тестовая роль команды', en: 'Demo team role', sr: 'Demo team role' })
-          attach_png.call(team_member.photo, 'arctic-demo-team.png') unless team_member.photo.attached?
-          team_member.save!
-          contact = Contact.find_or_initialize_by(event: event, contact_type: :parking)
-          contact.update!(link: 'https://parking.example.invalid/fixture')
-          position = VolunteeringPosition.find_or_initialize_by(event: event, role: :scanner)
-          position.update!(rank: 1, number: 2)
-          trophy = Trophy.find_or_create_by!(badge: badge, athlete: athletes.first) { |row| row.date = Date.current - 7 }
-          permission = coordinator.permissions.find_by!(action: 'manage', subject_class: 'Activity')
-          mobile_coordinator = make_user.call('arctic-mobile-coord@example.invalid', 'Арктик', 'КоординаторМ', nil)
-          %w[Activity Result Volunteer].each do |subject_class|
-            mobile_coordinator.permissions.find_or_create_by!(event: event, subject_class: subject_class, action: 'manage')
-          end
           published = event.activities.find_or_create_by!(date: Date.current - 7) { |row| row.published = true }
           published.update!(published: true, description: 'Синтетический опубликованный забег')
           published.results.find_or_initialize_by(position: 1).update!(athlete: athletes.first, total_time: 1440)
-          auto = event.activities.find_or_create_by!(date: Date.current) { |row| row.token = SecureRandom.hex(16) }
-          auto.update!(published: false, token: auto.token || SecureRandom.hex(16), description: 'Синтетический автоматический забег')
-          routes = Rails.application.routes.routes.filter_map do |route|
-            next unless route.verb == 'GET' && route.defaults[:controller].to_s.start_with?('admin/')
-            { name: route.name, path: route.path.spec.to_s, action: route.defaults[:action], controller: route.defaults[:controller] }
-          end
-          test_cases = %w[swap time athlete reset delete shift_delete batch empty publish draft gender code create]
-          checks = test_cases.each_with_index.to_h do |kind, index|
-            a = event.activities.create!(date: Date.current - (30 + index).days, description: "Synthetic action #{kind}", published: false)
-            unless %w[empty draft].include?(kind)
-              athletes.each_with_index { |athlete, j| a.results.create!(athlete: athlete, position: j + 1, total_time: 1080 + j * 64) }
-            end
-            [kind, a.id]
-          end
-          unknown = Athlete.create!(name: 'Синтетический пол', event: event, parkrun_code: 951210)
-          Activity.find(checks['gender']).results.find_by!(position: 1).update!(athlete: unknown)
-          to_link = Athlete.create!(name: 'Свободный ID Е2Е', gender: 'male', event: event, parkrun_code: 951211)
-          duplicates = ['j1','j2'].each_with_index.map do |_, index|
-            Athlete.create!(name: 'Синтетический Дубль', gender: 'male', event: event, parkrun_code: (951220 if index.zero?)).id
-          end
-          recent_badge = Badge.funrun_kind.new(received_date: published.date)
-          recent_badge.name_translations = { ru: 'Е2Е без выполнения', en: 'Queue only', sr: 'Queue only' }
-          recent_badge.conditions_translations = { ru: 'Синтетическая награда', en: 'Fixture', sr: 'Fixture' }
-          attach_png.call(recent_badge.image, 'qa-recent-badge.png')
-          recent_badge.save!
-          puts({
-            checks: checks,
-            link_code: to_link.parkrun_code,
-            duplicates: duplicates,
-            gender_athlete_id: unknown.id,
-            latest_badge_id: recent_badge.id,
-            admin_id: admin.id,
-          
-            mobile_coordinator_atlas_link: "/auth_links/#{mobile_coordinator.auth_token}",
-            trophy_id: trophy.id,
-            permission_id: permission.id,
-            published_id: published.id,
-            auto_id: auto.id,
-            admin_routes: routes,
-          
-            admin_link: "/auth_links/#{admin.auth_token}",
-            mobile_admin_link: "/auth_links/#{mobile_admin.auth_token}",
-            coordinator_link: "/auth_links/#{coordinator.auth_token}",
-            outsider_link: "/auth_links/#{outsider.auth_token}",
-            main_id: main.id,
-            upload_id: upload.id,
-            upload_date: upload.date.strftime('%d/%m/%Y'),
-            mobile_upload_id: mobile_upload.id,
-            other_id: other.id,
-            event_id: event.id,
-            athlete_id: athletes.first.id,
-            result_id: main.results.find_by!(position: 1).id,
-            participant: athletes.first.name,
-            activity_manager_link: "/auth_links/#{activity_manager.auth_token}",
-            role_target_id: role_target.id,
-            role_target_link: "/auth_links/#{role_target.auth_token}",
-            coordinator_id: coordinator.id,
-            club_id: club.id,
-            newsletter_id: newsletter.id,
-            badge_id: badge.id,
-            team_member_id: team_member.id,
-            contact_id: contact.id,
-            volunteering_position_id: position.id,
-            volunteer_id: volunteer.id,
-            activity_name: event.name,
-            other_name: other_event.name,
-          }.to_json)
+          published.volunteers.find_or_create_by!(athlete: athletes.last, role: :marshal)
           END_OF_RUBY
           cp config/additional_events.yml.example config/additional_events.yml
           touch public/app-release.apk
