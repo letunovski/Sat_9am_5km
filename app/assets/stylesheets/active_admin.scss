@@ -190,6 +190,16 @@ body.index #sidebar.s95-arctic-sidebar {
         }
       }
     }
+
+    .paginated_collection_contents {
+      max-height: calc(100dvh - 15rem);
+    }
+
+    #index_table_results thead {
+      position: sticky;
+      top: -1px;
+      z-index: 1;
+    }
   }
 }
 
@@ -256,6 +266,39 @@ body.admin_activities.show #main_content > .panel > .panel_contents {
   }
 }
 
+@media (max-width: 991.98px) {
+  .s95-athlete-quick-search-item {
+    display: none;
+  }
+}
+
+.s95-athlete-quick-search {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+
+  > div {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  #athlete_quick_name {
+    width: 9rem;
+  }
+
+  #athlete_quick_id {
+    width: 4rem;
+  }
+
+  input[type="submit"] {
+    width: auto;
+    min-height: 2rem;
+    padding-inline: 0.625rem;
+  }
+}
+
 // Keep existing result actions outside the scrolling table, not in the last cell.
 #index_table_results .dropdown_menu_list_wrapper {
   position: fixed;
@@ -278,6 +321,9 @@ body.admin_activities.show #main_content > .panel > .panel_contents {
   .dropdown_menu_list a {
     display: block;
     padding: 0.375rem 0.625rem;
+  }
+  .dropdown_menu_list li:has(> .result-reset-athlete[hidden]) {
+    display: none;
   }
 }
 
@@ -438,4 +484,9 @@ body.admin_utilities #main_content form input[type="submit"] {
 
 .s95-audit-table {
   overflow-x: auto;
+
+  .audit-changes {
+    min-width: 15rem;
+    overflow-wrap: anywhere;
+  }
 }
